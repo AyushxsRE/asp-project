@@ -1,4 +1,4 @@
-subscription_id = "5245c9a9-36d9-4c45-8f84-565c9c9d8271"
+subscription_id = "<sub_id>"
 location        = "eastus"
 project_name    = "eshop"
 node_count      = 2
