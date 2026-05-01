@@ -1,0 +1,183 @@
+trigger:
+  branches:
+    include:
+      - main
+      - master
+
+variables:
+  vmImageName: ubuntu-latest
+  azureServiceConnection: 'Azure subscription 1 (5245c9a9-36d9-4c45-8f84-565c9c9d8271)'
+  subscriptionId: 5245c9a9-36d9-4c45-8f84-565c9c9d8271
+  terraformVersion: 1.9.8
+  terraformDir: infra/terraform
+  namespace: eshop
+  imageTag: $(Build.BuildId)
+
+stages:
+  - stage: Validate
+    displayName: Build, test, and scan source
+    jobs:
+      - job: Validate
+        pool:
+          vmImage: $(vmImageName)
+        steps:
+          - task: UseDotNet@2
+            inputs:
+              packageType: sdk
+              version: 8.x
+
+          - script: dotnet restore src/eshop-microservices.sln
+            displayName: Restore NuGet packages
+
+          - script: dotnet build src/eshop-microservices.sln --configuration Release --no-restore
+            displayName: Build solution
+
+          - script: dotnet test src/eshop-microservices.sln --configuration Release --no-build
+            displayName: Run tests
+
+          - script: dotnet list src/eshop-microservices.sln package --vulnerable --include-transitive
+            displayName: Check vulnerable NuGet packages
+
+          - script: |
+              docker run --rm -v "$(pwd):/workspace" aquasec/trivy:latest fs \
+                --scanners vuln,misconfig,secret \
+                --severity HIGH,CRITICAL \
+                --exit-code 0 \
+                /workspace
+            displayName: Scan source, Terraform, Kubernetes YAML, and secrets
+
+  - stage: Infrastructure
+    displayName: Create Azure infrastructure
+    dependsOn: Validate
+    jobs:
+      - job: Terraform
+        pool:
+          vmImage: $(vmImageName)
+        steps:
+          - task: AzureCLI@2
+            name: tf
+            displayName: Terraform init, validate, plan, and apply
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                curl -fsSL "https://releases.hashicorp.com/terraform/$(terraformVersion)/terraform_$(terraformVersion)_linux_amd64.zip" -o terraform.zip
+                unzip -q terraform.zip
+                sudo mv terraform /usr/local/bin/terraform
+                terraform version
+
+                cd "$(terraformDir)"
+                export ARM_ACCESS_KEY="$(az storage account keys list \
+                  --resource-group rg-eshop-tfstate \
+                  --account-name steshoptfstatezqogu \
+                  --query '[0].value' \
+                  -o tsv)"
+                terraform init -backend-config=backend.hcl
+                terraform fmt -check
+                terraform validate
+                terraform plan -out main.tfplan -var "subscription_id=$(subscriptionId)"
+                terraform apply -auto-approve main.tfplan
+
+                RG="$(terraform output -raw resource_group_name)"
+                ACR_NAME="$(terraform output -raw acr_name)"
+                ACR_LOGIN_SERVER="$(terraform output -raw acr_login_server)"
+                AKS_NAME="$(terraform output -raw aks_name)"
+
+                echo "##vso[task.setvariable variable=resourceGroup;isOutput=true]${RG}"
+                echo "##vso[task.setvariable variable=acrName;isOutput=true]${ACR_NAME}"
+                echo "##vso[task.setvariable variable=acrLoginServer;isOutput=true]${ACR_LOGIN_SERVER}"
+                echo "##vso[task.setvariable variable=aksName;isOutput=true]${AKS_NAME}"
+
+  - stage: BuildImages
+    displayName: Build, scan, and push images
+    dependsOn: Infrastructure
+    variables:
+      acrName: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.acrName'] ]
+      acrLoginServer: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.acrLoginServer'] ]
+    jobs:
+      - job: BuildImages
+        pool:
+          vmImage: $(vmImageName)
+        steps:
+          - task: AzureCLI@2
+            displayName: Build, scan, and push Docker images
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                az acr login --name "$(acrName)"
+
+                docker build -f src/Services/Catalog/Catalog.API/Dockerfile -t "$(acrLoginServer)/catalogapi:$(imageTag)" src
+                docker build -f src/Services/Basket/Basket.API/Dockerfile -t "$(acrLoginServer)/basketapi:$(imageTag)" src
+                docker build -f src/Services/Discount/Discount.Grpc/Dockerfile -t "$(acrLoginServer)/discountgrpc:$(imageTag)" src
+                docker build -f src/Services/Ordering/Ordering.API/Dockerfile -t "$(acrLoginServer)/orderingapi:$(imageTag)" src
+                docker build -f src/ApiGateways/YarpApiGateway/Dockerfile -t "$(acrLoginServer)/yarpapigateway:$(imageTag)" src
+                docker build -f src/WebApps/Shopping.Web/Dockerfile -t "$(acrLoginServer)/shoppingweb:$(imageTag)" src
+
+                for image in catalogapi basketapi discountgrpc orderingapi yarpapigateway shoppingweb; do
+                  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image \
+                    --scanners vuln,secret \
+                    --severity HIGH,CRITICAL \
+                    --exit-code 0 \
+                    "$(acrLoginServer)/${image}:$(imageTag)"
+                done
+
+                docker push "$(acrLoginServer)/catalogapi:$(imageTag)"
+                docker push "$(acrLoginServer)/basketapi:$(imageTag)"
+                docker push "$(acrLoginServer)/discountgrpc:$(imageTag)"
+                docker push "$(acrLoginServer)/orderingapi:$(imageTag)"
+                docker push "$(acrLoginServer)/yarpapigateway:$(imageTag)"
+                docker push "$(acrLoginServer)/shoppingweb:$(imageTag)"
+
+  - stage: Deploy
+    displayName: Deploy to AKS
+    dependsOn:
+      - Infrastructure
+      - BuildImages
+    variables:
+      resourceGroup: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.resourceGroup'] ]
+      acrLoginServer: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.acrLoginServer'] ]
+      aksName: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.aksName'] ]
+    jobs:
+      - job: Deploy
+        pool:
+          vmImage: $(vmImageName)
+        steps:
+          - task: AzureCLI@2
+            displayName: Apply Kubernetes manifests
+            inputs:
+              azureSubscription: $(azureServiceConnection)
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                az aks get-credentials \
+                  --resource-group "$(resourceGroup)" \
+                  --name "$(aksName)" \
+                  --overwrite-existing
+
+                kubectl apply -f k8s/namespace.yaml
+                kubectl apply -f k8s/secrets.yaml
+                kubectl apply -f k8s/platform-services.yaml
+
+                sed \
+                  -e "s#__ACR_LOGIN_SERVER__#$(acrLoginServer)#g" \
+                  -e "s#__IMAGE_TAG__#$(imageTag)#g" \
+                  k8s/apps.yaml > k8s/apps.rendered.yaml
+
+                kubectl apply -f k8s/apps.rendered.yaml
+                kubectl rollout status deployment/catalog-api -n "$(namespace)" --timeout=180s
+                kubectl rollout status deployment/basket-api -n "$(namespace)" --timeout=180s
+                kubectl rollout status deployment/discount-grpc -n "$(namespace)" --timeout=180s
+                kubectl rollout status deployment/ordering-api -n "$(namespace)" --timeout=180s
+                kubectl rollout status deployment/yarpapigateway -n "$(namespace)" --timeout=180s
+                kubectl rollout status deployment/shopping-web -n "$(namespace)" --timeout=180s
+
+                kubectl get service shopping-web -n "$(namespace)"
