@@ -142,6 +142,7 @@ stages:
       - BuildImages
     variables:
       resourceGroup: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.resourceGroup'] ]
+      acrName: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.acrName'] ]
       acrLoginServer: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.acrLoginServer'] ]
       aksName: $[ stageDependencies.Infrastructure.Terraform.outputs['tf.aksName'] ]
     jobs:
@@ -164,6 +165,17 @@ stages:
                   --overwrite-existing
 
                 kubectl apply -f k8s/namespace.yaml
+
+                ACR_USERNAME="$(az acr credential show --name "$(acrName)" --query username -o tsv)"
+                ACR_PASSWORD="$(az acr credential show --name "$(acrName)" --query passwords[0].value -o tsv)"
+                kubectl create secret docker-registry acr-pull-secret \
+                  --namespace "$(namespace)" \
+                  --docker-server "$(acrLoginServer)" \
+                  --docker-username "${ACR_USERNAME}" \
+                  --docker-password "${ACR_PASSWORD}" \
+                  --dry-run=client \
+                  -o yaml | kubectl apply -f -
+
                 kubectl apply -f k8s/secrets.yaml
                 kubectl apply -f k8s/platform-services.yaml
 

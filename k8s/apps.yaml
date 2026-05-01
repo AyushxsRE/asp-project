@@ -13,6 +13,8 @@ spec:
       labels:
         app: catalog-api
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: catalog-api
           image: __ACR_LOGIN_SERVER__/catalogapi:__IMAGE_TAG__
@@ -53,6 +55,8 @@ spec:
       labels:
         app: basket-api
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: basket-api
           image: __ACR_LOGIN_SERVER__/basketapi:__IMAGE_TAG__
@@ -107,6 +111,8 @@ spec:
       labels:
         app: discount-grpc
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: discount-grpc
           image: __ACR_LOGIN_SERVER__/discountgrpc:__IMAGE_TAG__
@@ -145,6 +151,8 @@ spec:
       labels:
         app: ordering-api
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: ordering-api
           image: __ACR_LOGIN_SERVER__/orderingapi:__IMAGE_TAG__
@@ -197,6 +205,8 @@ spec:
       labels:
         app: yarpapigateway
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: yarpapigateway
           image: __ACR_LOGIN_SERVER__/yarpapigateway:__IMAGE_TAG__
@@ -239,6 +249,8 @@ spec:
       labels:
         app: shopping-web
     spec:
+      imagePullSecrets:
+        - name: acr-pull-secret
       containers:
         - name: shopping-web
           image: __ACR_LOGIN_SERVER__/shoppingweb:__IMAGE_TAG__
