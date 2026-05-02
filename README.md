@@ -103,7 +103,7 @@ The project implements "Security Left" principles:
 ---
 
 ## 👤 Author & Credits
-- **DevOps & Automation**: [Your Name/Handle]
+- **DevOps & Automation**: Ayush Verma
 - **Application Source**: Derived from .NET Microservices reference architecture.
 
 ---
